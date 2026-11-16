@@ -102,4 +102,4 @@ RUN ln -s /opt/bwx/bin/bwx /usr/local/bin/bwx \
 
 USER 10001:10001
 WORKDIR /workspace
-ENTRYPOINT ["bwx"]
+ENTRYPOINT ["/usr/local/bin/bwx"]

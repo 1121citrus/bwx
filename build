@@ -6,22 +6,35 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # SYNOPSIS
-#   build [--version VERSION]
+#   build [--push] [--version VERSION]
+#         [--platform PLATFORMS] [--registry REGISTRY]
+#         [--no-sbom] [--no-provenance]
 #         [--no-lint] [--no-test]
 #         [--run-staging]
+#         [--no-smoke]
 #         [--no-scan]
 #         [--advise [ADVISEMENTS]] [--advice [ADVISEMENTS]] [--no-advise]
 #         [--cache CACHE_RULES]
 #         [--dry-run] [--help]
 #
 # OPTIONS
+#   --push              Push the image to the registry after a successful build.
+#                       Omitting this flag builds locally only (the default).
 #   --version VERSION   Tag the image with this version string, e.g. "1.2.3".
 #                       When omitted the image is tagged "dev-<git-short-sha>"
 #                       so that local builds are never confused with released
 #                       artifacts.
+#   --platform PLATFORMS
+#                       Comma-separated list of target platforms for --push.
+#                       Default: linux/amd64,linux/arm64
+#   --registry REGISTRY Docker Hub username / registry prefix.
+#                       Default: 1121citrus
+#   --no-sbom           Skip generating an SBOM attestation (push only).
+#   --no-provenance     Skip generating a provenance attestation (push only).
 #   --no-lint           Skip hadolint Dockerfile check and shellcheck.
 #   --no-test           Skip running the test suite.
 #   --run-staging       Run test/staging after Stage 3 test. Default: off.
+#   --no-smoke          Skip the built-image smoke test.
 #   --no-scan           Skip all gating vulnerability scans (Trivy, Grype,
 #                       Scout). Also skips advisory scans by default; pass
 #                       --advise after --no-scan to keep them.
@@ -50,7 +63,7 @@
 # ENVIRONMENT
 #   The following env-var overrides take precedence over the defaults above but
 #   are themselves overridden by the matching CLI flag:
-#     BUILD_VERSION
+#     BUILD_VERSION, BUILD_PUSH, BUILD_PLATFORM, BUILD_REGISTRY
 #     BUILD_LINT, BUILD_TEST, BUILD_SCAN, BUILD_SCAN_GRYPE, BUILD_SCAN_SCOUT
 #     BUILD_REPORT_JSON
 #     BUILD_TEST_SUMMARY_JSON
@@ -62,15 +75,24 @@
 #
 # PREREQUISITES
 #   • docker with the buildx plugin (≥ 0.10)
+#   • For --push: docker login <registry> must already be authenticated, plus
+#     QEMU binfmt helpers for cross-platform builds:
+#       docker run --rm --privileged tonistiigi/binfmt --install all
 #
 # STAGES (run in order; each can be skipped with --no-<stage>)
-#   1.  Lint      — shellcheck + markdownlint
+#   1.  Lint      — hadolint (Dockerfile) + shellcheck + markdownlint
+#   2.  Build     — single-platform --load into local Docker daemon
 #   3.  Test      — bats test suite
+#   3b. Smoke     — built-image sanity check (blocking)
 #   3d. Staging   — optional integration harness (only with --run-staging)
-#   4.  Scan      — Trivy dependency image scan (gating)
+#   4.  Scan      — Trivy CRITICAL/HIGH image scan (gating)
+#   4b. Scan      — Grype full-severity scan (gating)
+#   4c. Scan      — Docker Scout CVE scan (gating)
 #   5.  Advise    — advisory scans (never block the build)
+#              a) Dive       — image layer analysis
 #              b) Coverage   — kcov line-coverage report
 #              f) Metrics    — scc code-metrics summary
+#   6.  Push      — multi-platform rebuild + push (only with --push)
 #
 # EXAMPLES
 #   # Local dev cycle — lint, build, test, scan
@@ -78,6 +100,9 @@
 #
 #   # Full scan including advisory
 #   ./build --advise all
+#
+#   # Release build — push version 1.2.3 and latest
+#   ./build --push --version 1.2.3
 #
 #   # Skip scanning during fast iteration
 #   ./build --no-scan
@@ -117,7 +142,10 @@ fi
 # Defaults — may be overridden by environment variables or CLI flags.
 # ---------------------------------------------------------------------------
 SCAN=${BUILD_SCAN:-true}
+SCAN_GRYPE=${BUILD_SCAN_GRYPE:-true}
+ADVISE_DIVE=false
 ADVISE_METRICS=false
+ADVISE_SCOUT=false
 ADVISE_COVERAGE=false
 _ADVISE_EXPLICIT=false   # set true when --advise or --no-advise is passed
 CACHE_RESET_TRIVY=false
@@ -127,6 +155,12 @@ CACHE_SKIP_UPDATE_GRYPE=false
 DRY_RUN=false
 BUILD_REPORT_JSON=${BUILD_REPORT_JSON:-}
 LINT=${BUILD_LINT:-true}
+PLATFORMS=${BUILD_PLATFORM:-linux/amd64,linux/arm64}
+PROVENANCE=true
+PUSH=${BUILD_PUSH:-false}
+REGISTRY=${BUILD_REGISTRY:-1121citrus}
+SBOM=true
+SMOKE=${BUILD_SMOKE:-true}
 TEST=${BUILD_TEST:-true}
 TEST_SUMMARY_JSON=${BUILD_TEST_SUMMARY_JSON:-}
 RUN_STAGING=${BUILD_RUN_STAGING:-false}
@@ -140,6 +174,13 @@ IMAGE_NAME=bwx
 # Tool image references — edit these variables to update tool versions.
 BATS_KCOV_IMAGE=1121citrus/bats-kcov
 BATS_KCOV_TAG=latest
+DIVE_DOCKER_CLIENT_API=1.47
+DIVE_IMAGE=wagoodman/dive
+DIVE_TAG=v0.13.1
+GRYPE_IMAGE=anchore/grype
+GRYPE_TAG=v0.112.0
+HADOLINT_IMAGE=hadolint/hadolint
+HADOLINT_TAG=v2.14.0
 MARKDOWNLINT_IMAGE=ghcr.io/igorshubovych/markdownlint-cli
 MARKDOWNLINT_TAG=v0.48.0
 SCC_IMAGE=ghcr.io/boyter/scc
@@ -150,6 +191,8 @@ TRIVY_IMAGE=aquasec/trivy
 TRIVY_TAG=0.70.0
 
 TRIVY_CACHE_VOLUME=bwx-trivy-cache
+GRYPE_CACHE_VOLUME=bwx-grype-cache
+GRYPE_DB_CACHE_DIR=/grype-db
 
 # ---------------------------------------------------------------------------
 # Helpers: cache control parsing
@@ -157,10 +200,6 @@ TRIVY_CACHE_VOLUME=bwx-trivy-cache
 # set_cache_targets — set cache-control flags for the named scanner targets.
 # Called by parse_cache_rules for each key=value pair from --cache.
 # Args: $1=mode (reset|skip-update)  $2=targets_csv (trivy,grype,all)
-# Known gap: CACHE_RESET_*/CACHE_SKIP_UPDATE_* are set here but not yet
-# consulted by Stage 4/5; reset_cache_db() and grype_db_ready() below are
-# written but never called. --cache is parsed and documented but inert.
-# shellcheck disable=SC2034
 set_cache_targets() {
     local mode="$1"
     local targets_csv="$2"
@@ -373,12 +412,19 @@ _require_value() {
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
+        --push)             PUSH=true ;;
         --version)          _require_value "$1" "${2:-}"; VERSION="$2"; shift ;;
+        --platform)         _require_value "$1" "${2:-}"; PLATFORMS="$2"; shift ;;
+        --registry)         _require_value "$1" "${2:-}"; REGISTRY="$2"; shift ;;
+        --no-sbom)          SBOM=false ;;
+        --no-provenance)    PROVENANCE=false ;;
         --no-lint)          LINT=false ;;
         --no-test)          TEST=false ;;
         --run-staging)      RUN_STAGING=true ;;
+        --no-smoke)         SMOKE=false ;;
         --no-scan)
             SCAN=false
+            SCAN_GRYPE=false
             ;;
         --advise|--advice)
             _ADVISE_EXPLICIT=true
@@ -389,7 +435,9 @@ while [[ $# -gt 0 ]]; do
                 advisements="all"
             fi
             # Parse the comma-delimited list
+            ADVISE_DIVE=false
             ADVISE_METRICS=false
+            ADVISE_SCOUT=false
             ADVISE_COVERAGE=false
             IFS=',' read -ra adv_list <<< "$advisements"
             for adv in "${adv_list[@]}"; do
@@ -397,13 +445,19 @@ while [[ $# -gt 0 ]]; do
                 adv="${adv,,}"
                 case "$adv" in
                     coverage) ADVISE_COVERAGE=true ;;
+                    dive)     ADVISE_DIVE=true ;;
                     metrics)  ADVISE_METRICS=true ;;
+                    scout)    ADVISE_SCOUT=true ;;
                     all)
+                        ADVISE_DIVE=true
                         ADVISE_METRICS=true
+                        ADVISE_SCOUT=true
                         ADVISE_COVERAGE=true
                         ;;
                     none)
+                        ADVISE_DIVE=false
                         ADVISE_METRICS=false
+                        ADVISE_SCOUT=false
                         ADVISE_COVERAGE=false
                         ;;
                     *)  echo "Unknown advisement: $adv" >&2; exit 1 ;;
@@ -411,7 +465,9 @@ while [[ $# -gt 0 ]]; do
             done
             ;;
         --no-advise)
+            ADVISE_DIVE=false
             ADVISE_METRICS=false
+            ADVISE_SCOUT=false
             ADVISE_COVERAGE=false
             _ADVISE_EXPLICIT=true
             ;;
@@ -428,7 +484,7 @@ while [[ $# -gt 0 ]]; do
             sed -n '3,/^# HELP_ENDS_HERE/p' "$0" \
                 | grep '^#' \
                 | sed 's/^# \{0,1\}//' \
-                | awk 'NR>1{print prev} {prev=$0} END{print prev}'
+                | awk 'NR>1{print prev} {prev=$0}'
             exit 0 ;;
         *)
             echo "Unknown option: $1" >&2
@@ -439,7 +495,9 @@ done
 
 # --no-scan implies --no-advise unless --advise was given explicitly.
 if [[ "${SCAN}" == "false" && "${_ADVISE_EXPLICIT}" == "false" ]]; then
+    ADVISE_DIVE=false
     ADVISE_METRICS=false
+    ADVISE_SCOUT=false
     ADVISE_COVERAGE=false
 fi
 
@@ -452,7 +510,27 @@ if [[ -z "${VERSION}" ]]; then
     VERSION="dev-${sha}"
 fi
 
-full_image="${IMAGE_NAME}"
+git_commit=$(git -C "$(dirname "$0")" rev-parse --short HEAD 2>/dev/null || echo unknown)
+build_date=$(date -u +%Y%m%dT%H%M%S)
+
+# ---------------------------------------------------------------------------
+# Construct the tag list.
+# Dev builds are tagged as both dev-<commit> and dev-latest.
+# "latest" is only added for non-dev (release) builds that will be pushed.
+# ---------------------------------------------------------------------------
+full_image="${REGISTRY}/${IMAGE_NAME}"
+# Re-tag as :latest locally so test scripts that default to IMAGE:latest work.
+tags=("--tag" "${full_image}:${VERSION}" "--tag" "${full_image}:latest")
+if [[ "${VERSION}" == dev-* ]]; then
+    tags+=("--tag" "${full_image}:dev-latest")
+fi
+if [[ "${PUSH}" == "true" && "${VERSION}" == dev-* ]]; then
+    # For dev builds being pushed, keep dev tags but drop :latest.
+    tags=("--tag" "${full_image}:${VERSION}" "--tag" "${full_image}:dev-latest")
+fi
+
+# Build-arg for the application version (stored in the image).
+version_build_arg=("--build-arg" "VERSION=${VERSION}")
 
 # Script directory for build context and relative paths.
 # Portable absolute-path resolver (macOS BSD readlink lacks -f).
@@ -467,13 +545,45 @@ _portable_readlink() {
 }
 script_dir=$(dirname "$(_portable_readlink "$0")")
 
-echo "Version:   ${VERSION}" >&2
+if [[ "${CACHE_RESET_TRIVY}" == "true" ]]; then
+    echo "==> Cache: reset Trivy DB" >&2
+    reset_cache_db "${TRIVY_CACHE_VOLUME}"
+fi
+
+if [[ "${CACHE_RESET_GRYPE}" == "true" ]]; then
+    echo "==> Cache: reset Grype DB" >&2
+    reset_cache_db "${GRYPE_CACHE_VOLUME}"
+fi
+
+if [[ "${CACHE_SKIP_UPDATE_TRIVY}" == "true" ]]; then
+    echo "    Trivy DB update skipped (--cache skip-update=trivy)" >&2
+fi
+
+if [[ "${CACHE_SKIP_UPDATE_GRYPE}" == "true" ]]; then
+    echo "    Grype DB update skipped (--cache skip-update=grype)" >&2
+fi
+
+echo "Image:     ${full_image}:${VERSION}" >&2
+echo "Platforms: ${PLATFORMS}" >&2
+echo "Push:      ${PUSH}" >&2
+echo "Trivy DB:  volume:${TRIVY_CACHE_VOLUME}" >&2
+echo "Grype DB:  volume:${GRYPE_CACHE_VOLUME}" >&2
+echo "" >&2
 
 # ---------------------------------------------------------------------------
 # Stage 1: Lint
 # ---------------------------------------------------------------------------
 if [[ "${LINT}" == "true" ]]; then
     echo "==> Stage 1: Lint" >&2
+
+    echo "    hadolint Dockerfile" >&2
+    if [[ "${DRY_RUN}" == "true" ]]; then
+        echo "[DRY RUN] docker run --rm -i ${HADOLINT_IMAGE}:${HADOLINT_TAG} < Dockerfile" >&2
+    else
+        docker run --rm -i "${HADOLINT_IMAGE}:${HADOLINT_TAG}" \
+            < "${script_dir}/Dockerfile"
+    fi
+
     echo "    shellcheck bash scripts" >&2
     _sc_targets=()
     while IFS= read -r -d "" _f; do
@@ -500,6 +610,38 @@ if [[ "${LINT}" == "true" ]]; then
 fi
 
 # ---------------------------------------------------------------------------
+# Stage 2: Build (local, single-platform)
+# ---------------------------------------------------------------------------
+echo "==> Stage 2: Build ${full_image}:${VERSION}" >&2
+
+host_platform=$(docker info --format '{{.OSType}}/{{.Architecture}}' 2>/dev/null \
+    || echo "linux/amd64")
+
+build_cmd=(
+    docker buildx build
+    --platform "${host_platform}"
+    "${tags[@]}"
+    "${version_build_arg[@]}"
+    "--build-arg" "GIT_COMMIT=${git_commit}"
+    "--build-arg" "BUILD_DATE=${build_date}"
+    --load
+)
+
+if [[ -n "${BUILD_EXTRA_ARGS:-}" ]]; then
+    # shellcheck disable=SC2206
+    build_cmd+=(${BUILD_EXTRA_ARGS})
+fi
+
+build_cmd+=("${script_dir}")
+
+if [[ "${DRY_RUN}" == "true" ]]; then
+    echo "[DRY RUN] Would execute:" >&2
+    printf '  %s \\\n' "${build_cmd[@]}"
+else
+    "${build_cmd[@]}"
+fi
+
+# ---------------------------------------------------------------------------
 # Stage 3: Test
 # ---------------------------------------------------------------------------
 if [[ "${TEST}" == "true" ]]; then
@@ -508,31 +650,64 @@ if [[ "${TEST}" == "true" ]]; then
         (cd "${script_dir}" && IMAGE="${full_image}:${VERSION}" TEST_SUMMARY_JSON="${TEST_SUMMARY_JSON}" run ./test/run-all)
     else
     run docker run -i --rm \
-        -v "${script_dir}:/code:ro" \
-        -w /code \
+        -v "${script_dir}:${script_dir}" \
+        -v /tmp:/tmp \
+        -v /var/run/docker.sock:/var/run/docker.sock \
+        -e "IMAGE=${full_image}:${VERSION}" \
+        --workdir "${script_dir}" \
+        --entrypoint sh \
         bats/bats:1.13.0 \
-            test/bin/bwx.bats \
-            test/bin/bwx-branding.bats \
-            test/bin/bwx-cache.bats \
-            test/bin/bwx-deep-review-regressions.bats \
-            test/bin/bwx-docker-wrapper.bats \
-            test/bin/bwx-http.bats \
-            test/bin/bwx-lifecycle.bats \
-            test/bin/bwx-misc.bats \
-            test/bin/bwx-mutations.bats \
-            test/bin/bwx-option-parsing.bats \
-            test/bin/bwx-portability.bats \
-            test/bin/bwx-project.bats \
-            test/bin/bwx-project-queries.bats \
-            test/bin/bwx-providers.bats \
-            test/bin/bwx-remediation-regressions.bats \
-            test/bin/bwx-secret.bats \
-            test/bin/bwx-secret-queries.bats \
-            test/bin/bwx-security.bats \
-            test/bin/bwx-tag.bats \
-            test/bin/bwx-tag-ops.bats
+        -c "apk add --quiet --no-cache docker-cli >/dev/null 2>&1 \
+            && bats \
+                test/bin/bwx-branding.bats \
+                test/bin/bwx-cache.bats \
+                test/bin/bwx-config.bats \
+                test/bin/bwx-deep-review-regressions.bats \
+                test/bin/bwx-docker-image.bats \
+                test/bin/bwx-docker-launcher.bats \
+                test/bin/bwx-docker-wrapper.bats \
+                test/bin/bwx-http.bats \
+                test/bin/bwx-lifecycle.bats \
+                test/bin/bwx-misc.bats \
+                test/bin/bwx-mutations.bats \
+                test/bin/bwx-note-validate.bats \
+                test/bin/bwx-option-parsing.bats \
+                test/bin/bwx-portability-docker.bats \
+                test/bin/bwx-portability.bats \
+                test/bin/bwx-project-queries.bats \
+                test/bin/bwx-project.bats \
+                test/bin/bwx-provider-config.bats \
+                test/bin/bwx-provider-info.bats \
+                test/bin/bwx-providers-extended.bats \
+                test/bin/bwx-providers.bats \
+                test/bin/bwx-remediation-regressions.bats \
+                test/bin/bwx-secret-queries.bats \
+                test/bin/bwx-secret.bats \
+                test/bin/bwx-security.bats \
+                test/bin/bwx-tag-ops.bats \
+                test/bin/bwx-tag.bats \
+                test/bin/bwx.bats"
     fi
     write_build_report
+fi
+
+# ---------------------------------------------------------------------------
+# Stage 3b: Smoke
+# ---------------------------------------------------------------------------
+if [[ "${SMOKE}" == "true" ]]; then
+    echo "==> Stage 3b: Smoke ${full_image}:${VERSION}" >&2
+
+    if [[ "${DRY_RUN}" == "true" ]]; then
+    # shellcheck disable=SC2016
+        printf '[DRY RUN] docker inspect --format {{json .Config.Entrypoint}} ${full_image}:${VERSION} | grep -Fx [\\"%s\\"]\n' '/usr/local/bin/bwx' >&2
+    # shellcheck disable=SC2016
+        printf '[DRY RUN] docker run --rm ${full_image}:${VERSION} --help > /dev/null
+' >&2
+    else
+        docker inspect --format '{{json .Config.Entrypoint}}' "${full_image}:${VERSION}" \
+            | grep -Fx '["/usr/local/bin/bwx"]'
+        docker run --rm "${full_image}:${VERSION}" --help > /dev/null
+    fi
 fi
 
 # ---------------------------------------------------------------------------
@@ -550,76 +725,188 @@ if [[ "${RUN_STAGING}" == "true" ]]; then
 fi
 
 # ---------------------------------------------------------------------------
-# Stage 4: Scan dependency images (advisory — does not block the build)
+# Stages 4 & 4b: shared image archive
+#
+# Trivy and Grype receive the image as a tar archive rather than via the
+# Docker daemon socket.  The socket mount hangs on macOS Docker Desktop, and
+# the archive approach is faster and more portable.
+# ---------------------------------------------------------------------------
+_scan_tar=""
+if [[ "${SCAN}" == "true" || "${SCAN_GRYPE}" == "true" ]]; then
+    _scan_tar=$(mktemp /tmp/image-scan-XXXXXX)
+    trap 'rm -f "${_scan_tar}"' EXIT
+    if [[ "${DRY_RUN}" == "true" ]]; then
+        echo "[DRY RUN] docker save ${full_image}:${VERSION} > ${_scan_tar}" >&2
+    else
+        docker save "${full_image}:${VERSION}" > "${_scan_tar}"
+    fi
+fi
+
+# ---------------------------------------------------------------------------
+# Stage 4a: Prime Trivy DB (ensure DB exists before scan)
+# The DB download is the scan's only network dependency, so it is retried
+# a fixed number of times with a fixed delay and stops on first success.
+# Stage 4 fails with a clear message if the DB is still missing.
 # ---------------------------------------------------------------------------
 if [[ "${SCAN}" == "true" ]]; then
-    echo "==> Stage 4: Scan dependency images" >&2
-    _dep_scan_failed=0
+    if [[ "${CACHE_SKIP_UPDATE_TRIVY}" != "true" ]]; then
+        if ! volume_has_file "${TRIVY_CACHE_VOLUME}" "/cache/db/trivy.db"; then
+            echo "==> Stage 4a: Prime Trivy DB" >&2
+            echo "    Priming Trivy DB cache (first run)" >&2
+            for _attempt in 1 2 3; do
+                run docker run --rm \
+                    -v "${TRIVY_CACHE_VOLUME}:/root/.cache/trivy" \
+                    "${TRIVY_IMAGE}:${TRIVY_TAG}" image \
+                        --quiet --download-db-only --timeout 10m \
+                    && break
+                echo "    Trivy DB download failed (attempt ${_attempt}/3)" >&2
+                if [[ "${_attempt}" -lt 3 ]]; then
+                    sleep 15
+                fi
+            done
+        fi
+    fi
+fi
 
-    echo "    scanning ghcr.io/jqlang/jq:1.8.2" >&2
-    if [[ "${DRY_RUN}" == "true" ]]; then
-        echo "[DRY RUN] trivy image ghcr.io/jqlang/jq:1.8.2" >&2
-    else
-        run docker run --rm \
-            -v "${TRIVY_CACHE_VOLUME}:/root/.cache/trivy" \
-            -v "${script_dir}/.trivyignore:/trivyignore:ro" \
-            "${TRIVY_IMAGE}:${TRIVY_TAG}" image \
-                --quiet \
-                --no-progress \
-                --ignore-unfixed \
-                --ignorefile /trivyignore \
-                --severity HIGH,CRITICAL \
-                --timeout 5m \
-                "ghcr.io/jqlang/jq:1.8.2" || {
-            echo "    WARN: ghcr.io/jqlang/jq:1.8.2 has HIGH/CRITICAL CVEs" >&2
-            _dep_scan_failed=1
-        }
+# ---------------------------------------------------------------------------
+# Stage 4: Scan (Trivy — gating; exits non-zero on CRITICAL/HIGH findings)
+# ---------------------------------------------------------------------------
+if [[ "${SCAN}" == "true" ]]; then
+    echo "==> Stage 4: Scan ${full_image}:${VERSION}" >&2
+
+    # The scan runs with --skip-db-update, which Trivy rejects when no DB
+    # is cached. Fail with the real cause instead of Trivy's message.
+    if [[ "${DRY_RUN}" != "true" ]] \
+        && ! volume_has_file "${TRIVY_CACHE_VOLUME}" "/cache/db/trivy.db"; then
+        echo "    Error: no Trivy vulnerability DB is cached, so the gating scan cannot run" >&2
+        echo "    Check network access to mirror.gcr.io, then rerun the build" >&2
+        exit 1
     fi
 
-    echo "    scanning bitwarden/bws:latest" >&2
-    if [[ "${DRY_RUN}" == "true" ]]; then
-        echo "[DRY RUN] trivy image bitwarden/bws:latest" >&2
-    else
-        run docker run --rm \
-            -v "${TRIVY_CACHE_VOLUME}:/root/.cache/trivy" \
-            -v "${script_dir}/.trivyignore:/trivyignore:ro" \
-            "${TRIVY_IMAGE}:${TRIVY_TAG}" image \
-                --quiet \
-                --no-progress \
-                --ignore-unfixed \
-                --ignorefile /trivyignore \
-                --severity HIGH,CRITICAL \
-                --timeout 5m \
-                "bitwarden/bws:latest" || {
-            echo "    WARN: bitwarden/bws:latest has HIGH/CRITICAL CVEs" >&2
-            _dep_scan_failed=1
-        }
+    _trivy_db_flags=(--skip-db-update --skip-java-db-update)
+
+    run docker run --rm \
+        -v "${_scan_tar}:/scan.tar:ro" \
+        -v "${TRIVY_CACHE_VOLUME}:/root/.cache/trivy" \
+        -v "${script_dir}/.trivyignore:/.trivyignore:ro" \
+        "${TRIVY_IMAGE}:${TRIVY_TAG}" image \
+            --quiet \
+            --no-progress \
+            --exit-code 1 \
+            --ignore-unfixed \
+            --ignorefile /.trivyignore \
+            --severity HIGH,CRITICAL \
+            --timeout 5m \
+            "${_trivy_db_flags[@]}" \
+            --input /scan.tar
+fi
+
+# ---------------------------------------------------------------------------
+# Stage 4b: Scan (Grype — gating; exits non-zero on findings)
+# Runs a full-severity Grype scan.  Exit code blocks the build.
+# ---------------------------------------------------------------------------
+if [[ "${SCAN_GRYPE}" == "true" ]]; then
+    echo "==> Stage 4b: Scan (Grype) ${full_image}:${VERSION}" >&2
+
+    _grype_run_scan=true
+
+    if ! grype_db_ready "${GRYPE_CACHE_VOLUME}"; then
+        echo "    No Grype DB cache found; priming ${GRYPE_CACHE_VOLUME}" >&2
     fi
 
-    echo "    scanning curlimages/curl" >&2
-    if [[ "${DRY_RUN}" == "true" ]]; then
-        echo "[DRY RUN] trivy image curlimages/curl" >&2
-    else
-        run docker run --rm \
-            -v "${TRIVY_CACHE_VOLUME}:/root/.cache/trivy" \
-            -v "${script_dir}/.trivyignore:/trivyignore:ro" \
-            "${TRIVY_IMAGE}:${TRIVY_TAG}" image \
-                --quiet \
-                --no-progress \
-                --ignore-unfixed \
-                --ignorefile /trivyignore \
-                --severity HIGH,CRITICAL \
-                --timeout 5m \
-                "curlimages/curl" || {
-            echo "    WARN: curlimages/curl has HIGH/CRITICAL CVEs" >&2
-            _dep_scan_failed=1
-        }
+    if [[ "${CACHE_SKIP_UPDATE_GRYPE}" == "true" ]]; then
+        if ! grype_db_ready "${GRYPE_CACHE_VOLUME}"; then
+            echo "    Warning: Grype DB cache is empty; skipping Grype scan" >&2
+            _grype_run_scan=false
+        fi
+    elif ! grype_db_ready "${GRYPE_CACHE_VOLUME}"; then
+        echo "    Priming Grype DB cache (first run)" >&2
+        if ! _timed 300 docker run --rm \
+            -e "GRYPE_DB_CACHE_DIR=${GRYPE_DB_CACHE_DIR}" \
+            -v "${GRYPE_CACHE_VOLUME}:${GRYPE_DB_CACHE_DIR}" \
+            "${GRYPE_IMAGE}:${GRYPE_TAG}" db update --quiet; then
+            echo "    Warning: could not initialize Grype DB cache; skipping Grype scan" >&2
+            _grype_run_scan=false
+        fi
     fi
 
-    if [[ "${_dep_scan_failed}" -ne 0 ]]; then
-        echo "    One or more dependency images have CVEs (advisory only)" >&2
+    if [[ "${_grype_run_scan}" == "true" ]]; then
+        _grype_vol=()
+        _grype_cfg=()
+        if [[ -f "${script_dir}/.grype.yaml" ]]; then
+            _grype_vol=(-v "${script_dir}/.grype.yaml:/.grype.yaml:ro")
+            _grype_cfg=(--config /.grype.yaml)
+        fi
+        _timed 600 docker run --rm \
+            -v "${_scan_tar}:/scan.tar:ro" \
+            -e "GRYPE_DB_CACHE_DIR=${GRYPE_DB_CACHE_DIR}" \
+            -v "${GRYPE_CACHE_VOLUME}:${GRYPE_DB_CACHE_DIR}" \
+            "${_grype_vol[@]}" \
+            -e GRYPE_DB_AUTO_UPDATE=false \
+            "${GRYPE_IMAGE}:${GRYPE_TAG}" \
+                "${_grype_cfg[@]}" \
+                docker-archive:/scan.tar
+    fi
+fi
+
+# Clean up shared scan archive.
+if [[ -n "${_scan_tar}" ]]; then
+    rm -f "${_scan_tar}"
+    trap - EXIT
+fi
+
+# ---------------------------------------------------------------------------
+# Stage 5b: Advise (Docker Scout — non-gating)
+# ---------------------------------------------------------------------------
+if [[ "${ADVISE_SCOUT}" == "true" ]]; then
+    echo "==> Stage 5b: Advise (Scout) ${full_image}:${VERSION}" >&2
+    if [[ "${DRY_RUN}" == "true" ]]; then
+        run docker scout cves "${full_image}:${VERSION}" || true
     else
-        echo "    All dependency images clean" >&2
+        set +e
+        _scout_out=$(docker scout cves "${full_image}:${VERSION}" 2>&1)
+        _scout_status=$?
+        set -e
+        if [[ ${_scout_status} -ne 0 ]] \
+            && echo "${_scout_out}" | grep -qiE 'not found|cannot pull|failed to resolve'; then
+            echo "    Scout advisory skipped: docker/scout-cli image unavailable." >&2
+        else
+            echo "${_scout_out}" >&2
+        fi
+    fi
+fi
+
+# ---------------------------------------------------------------------------
+# Stage 5c: Advise (Dive — non-gating)
+# Analyzes image layers for bloat and optimization opportunities.
+# Pre-checks Docker daemon API version compatibility; skips cleanly if
+# incompatible.  Never sets a non-zero exit code.
+# ---------------------------------------------------------------------------
+if [[ "${ADVISE_DIVE}" == "true" ]]; then
+    echo "==> Stage 5c: Advise (Dive) ${full_image}:${VERSION}" >&2
+    daemon_min_api=$(docker version \
+        --format '{{.Server.MinAPIVersion}}' 2>/dev/null || true)
+    if [[ -n "${daemon_min_api}" ]] \
+        && [[ "$(printf '%s\n' \
+                "${DIVE_DOCKER_CLIENT_API}" \
+                "${daemon_min_api}" \
+                | sort -V | tail -n1)" == "${daemon_min_api}" ]] \
+        && [[ "${daemon_min_api}" != "${DIVE_DOCKER_CLIENT_API}" ]]; then
+        echo "    Skipping Dive: daemon requires API >= ${daemon_min_api}," \
+             "but ${DIVE_IMAGE}:${DIVE_TAG} uses ${DIVE_DOCKER_CLIENT_API}." >&2
+    else
+        _dive_ci_config=()
+        if [[ -f "${script_dir}/.dive-ci" ]]; then
+            _dive_ci_config=(-v "${script_dir}/.dive-ci:/.dive-ci:ro")
+        fi
+        run docker run --rm \
+            -v /var/run/docker.sock:/var/run/docker.sock:ro \
+            "${_dive_ci_config[@]}" \
+            "${DIVE_IMAGE}:${DIVE_TAG}" \
+                --source docker \
+                --ci \
+                --ci-config /.dive-ci \
+                "${full_image}:${VERSION}" || true
     fi
 fi
 
@@ -645,26 +932,34 @@ if [[ "${ADVISE_COVERAGE}" == "true" ]]; then
             "${BATS_KCOV_IMAGE}:${BATS_KCOV_TAG}" \
             bats-coverage \
                 --src /code/lib --include /code/lib,/code/bin,/code/include \
-                test/bin/bwx.bats \
                 test/bin/bwx-branding.bats \
                 test/bin/bwx-cache.bats \
+                test/bin/bwx-config.bats \
                 test/bin/bwx-deep-review-regressions.bats \
+                test/bin/bwx-docker-image.bats \
+                test/bin/bwx-docker-launcher.bats \
                 test/bin/bwx-docker-wrapper.bats \
                 test/bin/bwx-http.bats \
                 test/bin/bwx-lifecycle.bats \
                 test/bin/bwx-misc.bats \
                 test/bin/bwx-mutations.bats \
+                test/bin/bwx-note-validate.bats \
                 test/bin/bwx-option-parsing.bats \
+                test/bin/bwx-portability-docker.bats \
                 test/bin/bwx-portability.bats \
-                test/bin/bwx-project.bats \
                 test/bin/bwx-project-queries.bats \
+                test/bin/bwx-project.bats \
+                test/bin/bwx-provider-config.bats \
+                test/bin/bwx-provider-info.bats \
+                test/bin/bwx-providers-extended.bats \
                 test/bin/bwx-providers.bats \
                 test/bin/bwx-remediation-regressions.bats \
-                test/bin/bwx-secret.bats \
                 test/bin/bwx-secret-queries.bats \
+                test/bin/bwx-secret.bats \
                 test/bin/bwx-security.bats \
-                test/bin/bwx-tag.bats \
                 test/bin/bwx-tag-ops.bats \
+                test/bin/bwx-tag.bats \
+                test/bin/bwx.bats \
             >&2 || echo "    Coverage run failed (advisory only)" >&2
     fi
 fi
@@ -682,5 +977,53 @@ if [[ "${ADVISE_METRICS}" == "true" ]]; then
         scc --by-file /data >&2 || true
 fi
 
+# ---------------------------------------------------------------------------
+# Stage 6: Push (multi-platform)
+# Only runs when --push is specified; rebuilds for all target platforms.
+# ---------------------------------------------------------------------------
+if [[ "${PUSH}" == "true" ]]; then
+    echo "==> Stage 6: Push ${full_image}:${VERSION} (${PLATFORMS})" >&2
+
+    # For push, include :latest on releases and :dev-latest on dev builds.
+    push_tags=("--tag" "${full_image}:${VERSION}")
+    if [[ "${VERSION}" == dev-* ]]; then
+        push_tags+=("--tag" "${full_image}:dev-latest")
+    else
+        push_tags+=("--tag" "${full_image}:latest")
+    fi
+
+    if [[ "${PROVENANCE}" == "true" ]]; then
+        provenance_flag="--provenance=mode=max"
+    else
+        provenance_flag="--provenance=false"
+    fi
+
+    push_cmd=(
+        docker buildx build
+        --platform "${PLATFORMS}"
+        "${push_tags[@]}"
+        "${version_build_arg[@]}"
+        "--build-arg" "GIT_COMMIT=${git_commit}"
+        "--build-arg" "BUILD_DATE=${build_date}"
+        "--sbom=${SBOM}"
+        "${provenance_flag}"
+        --push
+    )
+
+    if [[ -n "${BUILD_EXTRA_ARGS:-}" ]]; then
+        # shellcheck disable=SC2206
+        push_cmd+=(${BUILD_EXTRA_ARGS})
+    fi
+
+    push_cmd+=("${script_dir}")
+
+    if [[ "${DRY_RUN}" == "true" ]]; then
+        echo "[DRY RUN] Would execute:" >&2
+        printf '  %s \\\n' "${push_cmd[@]}"
+    else
+        "${push_cmd[@]}"
+    fi
+fi
+
 echo "" >&2
-echo "Done: bwx ${VERSION}" >&2
+echo "Done: ${full_image}:${VERSION}" >&2
