@@ -8,7 +8,10 @@
 #
 # Requirements:
 #   - Docker daemon running
-#   - Network access for image pulls (first run only)
+#   - Network access, once per run: setup_file installs the extra packages
+#     the tests need (bash on Alpine, jq on Ubuntu) into local images, with
+#     a bounded retry.  Individual tests never fetch packages, so one
+#     transient mirror failure cannot fail them one by one.
 #
 # These tests are slower than unit tests (~5-15s each) but catch
 # real-world portability regressions that static analysis misses.
@@ -16,6 +19,49 @@
 bats_require_minimum_version 1.5.0
 
 BWX_ROOT="$(cd "$(dirname "${BATS_TEST_FILENAME}")/../.." && pwd)"
+
+# Local images, built once per run by setup_file and removed afterwards.
+ALPINE_BASH="bwx-test-alpine-bash:3.20"
+ALPINE_COREUTILS="bwx-test-alpine-coreutils:3.20"
+UBUNTU_JQ="bwx-test-ubuntu-jq:24.04"
+
+# Install packages into BASE and commit the result as TAG.  Retries the
+# install a fixed number of times with a fixed delay; the package mirror is
+# the only network dependency in this file.
+# Args:
+#   TAG BASE COMMAND
+# Returns:
+#   0 when TAG exists; 1 after the last failed attempt
+_build_test_image() {
+    local tag="$1" base="$2" cmd="$3" attempt name
+    name="bwx-test-build-$$-${RANDOM}"
+    for attempt in 1 2 3; do
+        if docker run --name "${name}" "${base}" sh -c "${cmd}" >&2; then
+            docker commit "${name}" "${tag}" >/dev/null
+            docker rm "${name}" >/dev/null
+            return 0
+        fi
+        docker rm "${name}" >/dev/null 2>&1 || true
+        echo "image ${tag}: install failed (attempt ${attempt}/3)" >&2
+        (( attempt < 3 )) && sleep 5
+    done
+    return 1
+}
+
+setup_file() {
+    docker info >/dev/null 2>&1 || return 0
+    _build_test_image "${ALPINE_BASH}" alpine:3.20 \
+        'apk add --quiet --no-cache bash'
+    _build_test_image "${ALPINE_COREUTILS}" alpine:3.20 \
+        'apk add --quiet --no-cache bash coreutils'
+    _build_test_image "${UBUNTU_JQ}" ubuntu:24.04 \
+        'apt-get update -qq && apt-get install -qq -y jq >/dev/null'
+}
+
+teardown_file() {
+    docker rmi "${ALPINE_BASH}" "${ALPINE_COREUTILS}" "${UBUNTU_JQ}" \
+        >/dev/null 2>&1 || true
+}
 
 setup() {
     if ! docker info >/dev/null 2>&1; then
@@ -41,29 +87,28 @@ _docker_run() {
 # ===================================================================
 
 @test "alpine: bwx --help succeeds" {
-    run _docker_run alpine:3.20 sh -c \
-        'apk add --quiet --no-cache bash >/dev/null 2>&1 && bash bin/bwx --help'
+    run _docker_run "${ALPINE_BASH}" sh -c \
+        'bash bin/bwx --help'
     [[ "${status}" -eq 0 ]]
     [[ "${output}" == *"Bitwarden Secrets Manager"* ]]
 }
 
 @test "alpine: bwx --version succeeds" {
-    run _docker_run alpine:3.20 sh -c \
-        'apk add --quiet --no-cache bash >/dev/null 2>&1 && bash bin/bwx --version'
+    run _docker_run "${ALPINE_BASH}" sh -c \
+        'bash bin/bwx --version'
     [[ "${status}" -eq 0 ]]
     [[ "${output}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
 }
 
 @test "alpine: bwx completion bash produces valid output" {
-    run _docker_run alpine:3.20 sh -c \
-        'apk add --quiet --no-cache bash >/dev/null 2>&1 && bash bin/bwx completion bash'
+    run _docker_run "${ALPINE_BASH}" sh -c \
+        'bash bin/bwx completion bash'
     [[ "${status}" -eq 0 ]]
     [[ "${output}" == *"complete -F"* ]]
 }
 
 @test "alpine: cache hash works with sha256sum (no shasum)" {
-    run _docker_run alpine:3.20 sh -c '
-        apk add --quiet --no-cache bash coreutils >/dev/null 2>&1
+    run _docker_run "${ALPINE_COREUTILS}" sh -c '
         bash -c "
             source /bwx/include/bwx-cache
             h=\$(bwx-cache-hash test-alpine)
@@ -75,8 +120,7 @@ _docker_run() {
 }
 
 @test "alpine: _bwx_realpath resolves paths without GNU readlink" {
-    run _docker_run alpine:3.20 sh -c '
-        apk add --quiet --no-cache bash >/dev/null 2>&1
+    run _docker_run "${ALPINE_BASH}" sh -c '
         bash -c "
             source /bwx/include/path
             result=\$(_bwx_realpath /bwx/bin/bwx)
@@ -88,8 +132,7 @@ _docker_run() {
 }
 
 @test "alpine: _bwx_date_to_epoch converts date via BusyBox date" {
-    run _docker_run alpine:3.20 sh -c '
-        apk add --quiet --no-cache bash >/dev/null 2>&1
+    run _docker_run "${ALPINE_BASH}" sh -c '
         bash -c "
             source /bwx/include/logging
             source /bwx/lib/bwx-check-expiry
@@ -102,8 +145,7 @@ _docker_run() {
 }
 
 @test "alpine: note-parser extracts fields without GNU grep" {
-    run _docker_run alpine:3.20 sh -c '
-        apk add --quiet --no-cache bash >/dev/null 2>&1
+    run _docker_run "${ALPINE_BASH}" sh -c '
         bash -c "
             source /bwx/include/note-parser
             note=\"file: my-file
@@ -121,8 +163,7 @@ release-tag: v1.0\"
 }
 
 @test "alpine: bwx-cache-mtime works with BusyBox stat" {
-    run _docker_run alpine:3.20 sh -c '
-        apk add --quiet --no-cache bash >/dev/null 2>&1
+    run _docker_run "${ALPINE_BASH}" sh -c '
         bash -c "
             source /bwx/include/bwx-cache
             tmpf=\$(mktemp)
@@ -218,9 +259,7 @@ release-tag: v1.0\"
 }
 
 @test "ubuntu: full dispatch test with mock bws" {
-    run _docker_run ubuntu:24.04 bash -c '
-        apt-get update -qq >/dev/null 2>&1
-        apt-get install -qq -y jq >/dev/null 2>&1
+    run _docker_run "${UBUNTU_JQ}" bash -c '
         export PATH="/bwx/test/fixtures:${PATH}"
         export BWS_ACCESS_TOKEN=test-token
         export BWX_DEFAULT_PROJECT=test-project
@@ -270,8 +309,7 @@ release-tag: v1.0\"
 
 @test "cache hash produces identical output on alpine and debian" {
     local alpine_hash debian_hash
-    alpine_hash=$(_docker_run alpine:3.20 sh -c '
-        apk add --quiet --no-cache bash coreutils >/dev/null 2>&1
+    alpine_hash=$(_docker_run "${ALPINE_COREUTILS}" sh -c '
         bash -c "source /bwx/include/bwx-cache && bwx-cache-hash cross-env-test"
     ')
     debian_hash=$(_docker_run debian:bookworm-slim bash -c '
@@ -283,8 +321,7 @@ release-tag: v1.0\"
 
 @test "date epoch conversion produces same result on alpine and debian" {
     local alpine_epoch debian_epoch
-    alpine_epoch=$(_docker_run alpine:3.20 sh -c '
-        apk add --quiet --no-cache bash >/dev/null 2>&1
+    alpine_epoch=$(_docker_run "${ALPINE_BASH}" sh -c '
         bash -c "
             source /bwx/include/logging
             source /bwx/lib/bwx-check-expiry
@@ -305,15 +342,14 @@ release-tag: v1.0\"
 # ===================================================================
 
 @test "alpine-minimal: bwx --help works without jq" {
-    run _docker_run alpine:3.20 sh -c \
-        'apk add --quiet --no-cache bash >/dev/null 2>&1 && bash /bwx/bin/bwx --help'
+    run _docker_run "${ALPINE_BASH}" sh -c \
+        'bash /bwx/bin/bwx --help'
     [[ "${status}" -eq 0 ]]
     [[ "${output}" == *"Usage:"* ]]
 }
 
 @test "alpine-minimal: http resolution fails gracefully with no tools" {
-    run _docker_run alpine:3.20 sh -c '
-        apk add --quiet --no-cache bash >/dev/null 2>&1
+    run _docker_run "${ALPINE_BASH}" sh -c '
         bash -c "
             source /bwx/include/http
             _HTTP_BACKEND=\"\"
@@ -329,8 +365,7 @@ release-tag: v1.0\"
 # ===================================================================
 
 @test "alpine: case transform works without en_US.UTF-8 locale" {
-    run _docker_run alpine:3.20 sh -c '
-        apk add --quiet --no-cache bash >/dev/null 2>&1
+    run _docker_run "${ALPINE_BASH}" sh -c '
         bash -c "
             # Alpine has no en_US.UTF-8 locale installed
             locale -a 2>/dev/null | grep -q en_US.UTF-8 && exit 99
