@@ -3,6 +3,8 @@
 # and credentials do not leak through xtrace, process arguments, file
 # permissions, or unsanitized input paths.
 
+bats_require_minimum_version 1.5.0
+
 load helpers
 
 setup() {
@@ -24,7 +26,12 @@ teardown() { bwx_test_teardown; }
 
 @test "security: no include/ module enables set -o xtrace" {
     local count
-    count=$(grep -rl 'set -o.*xtrace' "${BWX_ROOT}/include/" | wc -l)
+    # Modules only: include/ also holds generator-managed docs (logging.md)
+    # that describe the shared logging DEBUG convention without executing it.
+    # find, not `grep --exclude`: busybox grep rejects that option, and the
+    # error would leave the count at 0 and pass vacuously.
+    count=$(find "${BWX_ROOT}/include" -type f ! -name '*.md' \
+        -exec grep -l 'set -o.*xtrace' {} + | wc -l)
     [[ "${count}" -eq 0 ]]
 }
 
@@ -95,12 +102,12 @@ teardown() { bwx_test_teardown; }
 }
 
 @test "security: docker bws wrapper trace redacts forwarded secret args" {
-    ! grep -q 'trace .*\$\*' "${BWX_ROOT}/lib/bwx"
+    run ! grep -q 'trace .*\$\*' "${BWX_ROOT}/lib/bwx"
     grep -q '<redacted-args>' "${BWX_ROOT}/lib/bwx"
 }
 
 @test "security: secret create trace redacts new secret value" {
-    ! grep -q 'trace "bws ${create_args\[\*\]}"' \
+    run ! grep -q 'trace "bws ${create_args\[\*\]}"' \
         "${BWX_ROOT}/lib/bwx-create-secret"
     grep -q "trace \"bws secret create --note '...'" \
         "${BWX_ROOT}/lib/bwx-create-secret"
