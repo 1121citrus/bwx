@@ -88,7 +88,7 @@ interactive commands and shell completion.
 To pin a release or use a private mirror:
 
 ```bash
-export BWX_DOCKER_IMAGE="1121citrus/bwx:1.4.0"
+export BWX_DOCKER_IMAGE="1121citrus/bwx:1.4.1"
 ```
 
 For custom provider credentials supplied through environment variables,

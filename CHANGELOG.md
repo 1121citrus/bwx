@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+## 1.4.1
+
+### Fixed
+
+- `bws`/`bwx` now distinguishes a stale Docker Desktop network
+  bridge (vpnkit gone stale after a network change, sleep/wake, or a
+  Docker Desktop restart) from a real access-token failure. A network
+  failure now fails fast with a clear diagnostic pointing at Docker
+  Desktop, instead of repeating the same slow, timeout-prone probe
+  and misreporting the cause as "access token validation failed".
+
 ## 1.4.0
 
 ### Added
