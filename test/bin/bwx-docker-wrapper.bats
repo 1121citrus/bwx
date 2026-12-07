@@ -111,6 +111,180 @@ teardown() {
     [[ -n "${cache_files}" ]]
 }
 
+# ── Docker Desktop network staleness (vpnkit) ──────────────────────
+
+@test "bws: network-layer failure fails fast on retry without re-invoking docker" {
+    export BWS_ACCESS_TOKEN="0.valid-token"
+    export BWX_NETWORK_BROKEN_TTL_SECONDS=60
+
+    cat > "${TEST_TMPDIR}/bin/uname" <<'STUB'
+#!/usr/bin/env bash
+echo "Darwin"
+STUB
+    cat > "${TEST_TMPDIR}/bin/route" <<'STUB'
+#!/usr/bin/env bash
+echo "    gateway: 192.168.2.1"
+echo "  interface: en0"
+STUB
+    cat > "${TEST_TMPDIR}/bin/sysctl" <<'STUB'
+#!/usr/bin/env bash
+echo "stable-wake-time"
+STUB
+    cat > "${TEST_TMPDIR}/bin/pgrep" <<'STUB'
+#!/usr/bin/env bash
+exit 1
+STUB
+    chmod +x "${TEST_TMPDIR}/bin/uname" "${TEST_TMPDIR}/bin/route" \
+        "${TEST_TMPDIR}/bin/sysctl" "${TEST_TMPDIR}/bin/pgrep"
+
+    cat > "${TEST_TMPDIR}/bin/docker" <<'STUB'
+#!/usr/bin/env bash
+case "$*" in
+    *"project list"*)
+        echo "dial tcp: proxyconnect tcp: dial tcp 192.168.65.1:3128: connect: no route to host" >&2
+        exit 1
+        ;;
+    *)
+        echo '{"stub":"ok"}'
+        exit 0
+        ;;
+esac
+STUB
+    chmod +x "${TEST_TMPDIR}/bin/docker"
+    source "${BWX_ROOT}/lib/bwx"
+
+    run bws project list
+    [[ "${status}" -ne 0 ]]
+    [[ "${output}" == *"Unable to connect"* ]]
+
+    # Second call: docker is gone entirely. A fail-fast response from
+    # the cached broken signature must not depend on invoking it again.
+    rm -f "${TEST_TMPDIR}/bin/docker"
+    run bws project list
+    [[ "${status}" -ne 0 ]]
+    [[ "${output}" == *"unreachable on the last attempt"* ]]
+}
+
+@test "bws: a network fail-fast clears once the Docker Desktop backend restarts" {
+    export BWS_ACCESS_TOKEN="0.valid-token"
+    export BWX_NETWORK_BROKEN_TTL_SECONDS=60
+
+    cat > "${TEST_TMPDIR}/bin/uname" <<'STUB'
+#!/usr/bin/env bash
+echo "Darwin"
+STUB
+    cat > "${TEST_TMPDIR}/bin/route" <<'STUB'
+#!/usr/bin/env bash
+echo "    gateway: 192.168.2.1"
+echo "  interface: en0"
+STUB
+    cat > "${TEST_TMPDIR}/bin/sysctl" <<'STUB'
+#!/usr/bin/env bash
+echo "stable-wake-time"
+STUB
+    cat > "${TEST_TMPDIR}/bin/pgrep" <<'STUB'
+#!/usr/bin/env bash
+echo "1"
+STUB
+    cat > "${TEST_TMPDIR}/bin/ps" <<'STUB'
+#!/usr/bin/env bash
+echo "Sun Dec  6 15:17:49 2026"
+STUB
+    chmod +x "${TEST_TMPDIR}/bin/uname" "${TEST_TMPDIR}/bin/route" \
+        "${TEST_TMPDIR}/bin/sysctl" "${TEST_TMPDIR}/bin/pgrep" "${TEST_TMPDIR}/bin/ps"
+
+    cat > "${TEST_TMPDIR}/bin/docker" <<'STUB'
+#!/usr/bin/env bash
+case "$*" in
+    *"project list"*)
+        echo "dial tcp: proxyconnect tcp: dial tcp 192.168.65.1:3128: connect: no route to host" >&2
+        exit 1
+        ;;
+    *)
+        echo '{"stub":"ok"}'
+        exit 0
+        ;;
+esac
+STUB
+    chmod +x "${TEST_TMPDIR}/bin/docker"
+    source "${BWX_ROOT}/lib/bwx"
+
+    run bws project list
+    [[ "${status}" -ne 0 ]]
+
+    # Docker Desktop restarts: the backend process gets a new start
+    # time, so the signature changes and the real probe runs again.
+    cat > "${TEST_TMPDIR}/bin/ps" <<'STUB'
+#!/usr/bin/env bash
+echo "Sun Dec  6 15:42:10 2026"
+STUB
+    chmod +x "${TEST_TMPDIR}/bin/ps"
+    cat > "${TEST_TMPDIR}/bin/docker" <<'STUB'
+#!/usr/bin/env bash
+case "$*" in
+    *"project list"*)
+        echo '[{"id":"test-uuid","name":"test-project"}]'
+        exit 0
+        ;;
+    *)
+        echo '{"stub":"ok"}'
+        exit 0
+        ;;
+esac
+STUB
+    chmod +x "${TEST_TMPDIR}/bin/docker"
+
+    run -0 bws project list
+}
+
+@test "bws: non-network validation failure does not cache a broken network signature" {
+    export BWS_ACCESS_TOKEN="0.valid-token"
+
+    cat > "${TEST_TMPDIR}/bin/uname" <<'STUB'
+#!/usr/bin/env bash
+echo "Darwin"
+STUB
+    cat > "${TEST_TMPDIR}/bin/route" <<'STUB'
+#!/usr/bin/env bash
+echo "    gateway: 192.168.2.1"
+echo "  interface: en0"
+STUB
+    cat > "${TEST_TMPDIR}/bin/sysctl" <<'STUB'
+#!/usr/bin/env bash
+echo "stable-wake-time"
+STUB
+    cat > "${TEST_TMPDIR}/bin/pgrep" <<'STUB'
+#!/usr/bin/env bash
+exit 1
+STUB
+    chmod +x "${TEST_TMPDIR}/bin/uname" "${TEST_TMPDIR}/bin/route" \
+        "${TEST_TMPDIR}/bin/sysctl" "${TEST_TMPDIR}/bin/pgrep"
+
+    cat > "${TEST_TMPDIR}/bin/docker" <<'STUB'
+#!/usr/bin/env bash
+case "$*" in
+    *"project list"*)
+        echo "Access token is not valid" >&2
+        exit 1
+        ;;
+    *)
+        echo '{"stub":"ok"}'
+        exit 0
+        ;;
+esac
+STUB
+    chmod +x "${TEST_TMPDIR}/bin/docker"
+    source "${BWX_ROOT}/lib/bwx"
+
+    run bws project list
+    [[ "${status}" -ne 0 ]]
+    [[ "${output}" == *"access token validation failed"* ]]
+
+    local broken_files
+    broken_files=$(find "${BWX_CACHE_DIR}" -name 'docker-network-*' 2>/dev/null)
+    [[ -z "${broken_files}" ]]
+}
+
 # ── docker not found ────────────────────────────────────────────────
 
 @test "bws: docker not found exits with error" {

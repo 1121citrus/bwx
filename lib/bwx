@@ -13,6 +13,9 @@
 declare -F bwx-cache-dir >/dev/null 2>&1 || \
     source "$(dirname "${BASH_SOURCE[0]}")/../include/bwx-cache"
 
+declare -F bwx-docker-network-signature >/dev/null 2>&1 || \
+    source "$(dirname "${BASH_SOURCE[0]}")/../include/bwx-docker-network"
+
 # In test mode, skip the Docker wrapper so the mock bws on PATH is used.
 if [[ "${CITRUS_ENABLE_MOCK_COMMANDS:-false}" == "true" ]]; then
     # shellcheck disable=SC2317
@@ -153,8 +156,14 @@ EOF
 
         local server_base="${BWS_SERVER_BASE_URL:-https://vault.bitwarden.com}"
         local validation_ttl="${BWX_VALIDATE_ACCESS_TTL_SECONDS:-300}"
+        local network_sig
+        network_sig=$(bwx-docker-network-signature 2>/dev/null || :)
+
+        local cache_key="${server_base}|${token}"
+        [[ -n "${network_sig}" ]] && cache_key+="|${network_sig}"
+
         local validation_file=
-        validation_file=$(bwx-cache-file "validate-access" "${server_base}|${token}" "ok" 2>/dev/null || :)
+        validation_file=$(bwx-cache-file "validate-access" "${cache_key}" "ok" 2>/dev/null || :)
 
         if [[ -n "${validation_file}" ]] && \
             bwx-cache-is-fresh "${validation_file}" "${validation_ttl}"; then
@@ -163,19 +172,37 @@ EOF
             return 0
         fi
 
+        # A network signature only changes on a network switch,
+        # sleep/wake, or a Docker Desktop restart -- the same three
+        # things that would fix a stale Docker Desktop VM network
+        # path. Under an unchanged signature, a slow Docker probe
+        # that already failed almost never succeeds on retry, so
+        # fail fast from the cheap local signature instead of paying
+        # for (and repeating) the same timeout-prone container run.
+        local network_broken_ttl="${BWX_NETWORK_BROKEN_TTL_SECONDS:-60}"
+        local network_file=
+        if [[ -n "${network_sig}" ]]; then
+            network_file=$(bwx-cache-file "docker-network" "${network_sig}" "broken" 2>/dev/null || :)
+            if [[ -n "${network_file}" ]] && \
+                bwx-cache-is-fresh "${network_file}" "${network_broken_ttl}"; then
+                fatal "${EXIT_ERROR}" "Network error: Docker's network path to the Bitwarden Secrets Manager API was unreachable on the last attempt from this network session. Restart Docker Desktop if you have not already, or retry after a network change, sleep/wake, or Docker Desktop restart."
+            fi
+        fi
+
         # Validate against API
         local output
         if ! output=$(_bws project list 2>&1); then
             [[ -n "${validation_file}" ]] && bwx-cache-delete "${validation_file}"
-            # shellcheck disable=SC2076
-            if [[ "${output}" =~ "dns error" || "${output}" =~ "Temporary failure in name resolution" || "${output}" =~ "client error (Connect)" ]]; then
-                 fatal "${EXIT_ERROR}" "Network error: Unable to connect to Bitwarden Secrets Manager API."
+            if bwx-docker-network-failure "${output}"; then
+                [[ -n "${network_file}" ]] && bwx-cache-write "${network_file}" "true"
+                fatal "${EXIT_ERROR}" "Network error: Unable to connect to Bitwarden Secrets Manager API. If you recently changed networks, woke from sleep, or this is a Docker Desktop host, restart Docker Desktop and retry."
             else
                  echo "${output}" >&2
                  fatal "${EXIT_USAGE}" "Bitwarden Secrets Manager API access token validation failed"
             fi
         fi
 
+        [[ -n "${network_file}" ]] && bwx-cache-delete "${network_file}"
         [[ -n "${validation_file}" ]] && bwx-cache-write "${validation_file}" "true"
         echo "true"
     }

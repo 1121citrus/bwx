@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+# shellcheck shell=bash
+
+# Cheap, local-only Docker network health signalling for the Docker
+# wrapper in lib/bwx.
+#
+# Docker Desktop (macOS, Windows) runs containers inside a VM and
+# bridges their network through an internal proxy layer (vpnkit).
+# That bridge can go stale after the host switches networks, sleeps
+# and wakes, or Docker Desktop itself restarts -- containers then
+# lose all network access with an error that looks nothing like a
+# network error ("no route to host" against Docker's own internal
+# proxy address), while the host's own network connection is fine.
+# Native Linux Docker has no such VM layer and is not affected.
+#
+# Probing this for real means running a container and timing out on
+# the attempt -- the same slow, failing operation on every call while
+# broken. A signature built from local kernel/process state changes
+# exactly when the VM bridge might have changed (network switch,
+# sleep/wake, Docker Desktop restart) and nothing else, so it is safe
+# to use as a cache key: unless one of those three things happened,
+# a result observed under one signature still holds under the same
+# signature later.
+
+# Copyright © 2026 James Hanlon [mailto:jim@hanlonsoftware.com]. Licensed under AGPL-3.0-or-later.
+
+declare -F bwx-docker-network-failure >/dev/null 2>&1 || {
+    # Classify captured command output as a network-layer failure,
+    # as opposed to a credential/token failure. Covers both ordinary
+    # DNS/connect failures and Docker Desktop's internal proxy going
+    # stale after a host network change.
+    # Args:
+    #   $1 — captured stderr/stdout from the failed command
+    # Returns:
+    #   0 if the output matches a known network-layer failure; 1 otherwise
+    bwx-docker-network-failure() {
+        local output="${1:-}"
+        # shellcheck disable=SC2076 # intentional literal substrings, not regex
+        [[ "${output}" =~ "dns error" ]] && return 0
+        # shellcheck disable=SC2076
+        [[ "${output}" =~ "Temporary failure in name resolution" ]] && return 0
+        # shellcheck disable=SC2076
+        [[ "${output}" =~ "client error (Connect)" ]] && return 0
+        # shellcheck disable=SC2076
+        [[ "${output}" =~ "proxyconnect tcp" ]] && return 0
+        # shellcheck disable=SC2076
+        [[ "${output}" =~ "no route to host" ]] && return 0
+        # shellcheck disable=SC2076
+        [[ "${output}" =~ "i/o timeout" ]] && return 0
+        return 1
+    }
+
+    # Build a signature for the current network path and Docker
+    # Desktop VM session, from local kernel/process state only (no
+    # network traffic). Darwin only: elsewhere this returns empty,
+    # and callers skip signature-based caching entirely rather than
+    # assume staleness semantics that do not apply there.
+    # Args:
+    #   None
+    # Returns:
+    #   0 and writes the signature to stdout (possibly empty)
+    bwx-docker-network-signature() {
+        [[ "$(uname -s 2>/dev/null)" == "Darwin" ]] || { printf '\n'; return 0; }
+
+        # Default route: changes on Wi-Fi/Ethernet/VPN/tether switches.
+        local route_bits
+        route_bits=$(route -n get default 2>/dev/null \
+            | awk '/gateway:|interface:/{print $2}' | tr '\n' ',')
+
+        # Last wake-from-sleep time: changes across every sleep/wake,
+        # one of the other known triggers for a stale VM network bridge.
+        local wake
+        wake=$(sysctl -n kern.waketime 2>/dev/null)
+
+        # Docker Desktop backend start time: changes whenever Docker
+        # Desktop restarts, which is the actual fix for this failure
+        # mode, so a restart always invalidates a cached "broken" result.
+        local backend_pid backend_start=""
+        backend_pid=$(pgrep -ox com.docker.backend 2>/dev/null | head -1)
+        [[ -n "${backend_pid}" ]] && \
+            backend_start=$(ps -o lstart= -p "${backend_pid}" 2>/dev/null)
+
+        printf '%s|%s|%s\n' "${route_bits}" "${wake}" "${backend_start}"
+    }
+}
