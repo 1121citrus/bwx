@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### Changed
+
+- `build`: replaced the generated build script with the vendored citrus
+  build library 1.6.1 (`lib/citrus-build/`, copied from
+  shared-github-workflows) and its settings file, `build.conf`. The
+  build runs in a pinned toolchain container, so the host needs only
+  Docker and Bash 3.2 or later; Docker Scout runs on the host. An open
+  Dependabot pull request now fails the build, as it fails CI's scan
+  gate. `build --push`, `--platform`, `--no-sbom`, and
+  `--no-provenance` are gone: `./build` never publishes.
+- `CONTRIBUTING.md`: the Building section describes every stage.
+- Three tests that searched the old build script's text now check the
+  vendored library, which keeps the behaviors they guard.
+
 ## 1.4.1
 
 ### Fixed

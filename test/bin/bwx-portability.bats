@@ -32,9 +32,9 @@ BWX="${BWX_ROOT}/bin/bwx"
 # P-02: No bare readlink -f in build tooling
 # ---------------------------------------------------------------------------
 
-@test "build does not use bare readlink -f" {
-    grep -q '_portable_readlink' "${BWX_ROOT}/build"
-    grep -q 'script_dir=.*_portable_readlink' "${BWX_ROOT}/build"
+@test "the build library does not use bare readlink -f" {
+    grep -q '_portable_readlink' "${BWX_ROOT}/lib/citrus-build/build.sh"
+    grep -q 'script_dir=.*_portable_readlink' "${BWX_ROOT}/lib/citrus-build/build.sh"
 }
 
 @test "test/run-all does not use bare readlink -f for whereami" {

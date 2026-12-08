@@ -483,12 +483,12 @@ MOCK
 # Phase 4A: ShellCheck covers all shell files
 # =========================================================================
 
-@test "4A: build lint discovers shell files in include/, lib/, and bin/" {
-    grep -q 'find bin/ include/ lib/' "${BWX_ROOT}/build"
+@test "4A: the build library's lint discovers shell files in include/, lib/, and bin/" {
+    grep -q 'find bin/ include/ lib/' "${BWX_ROOT}/lib/citrus-build/build.sh"
 }
 
-@test "4A: build lint includes extensionless files (covers note-parser, providers)" {
-    grep -q '! -name "\*\.\*"' "${BWX_ROOT}/build"
+@test "4A: the build library's lint includes extensionless files (note-parser, providers)" {
+    grep -q '! -name "\*\.\*"' "${BWX_ROOT}/lib/citrus-build/build.sh"
 }
 
 # =========================================================================

@@ -144,4 +144,4 @@ user-private directory (e.g., `/tmp/user-$(id -u)`).
 | Docker wrapper isolation | Fallback containers run with `--rm` (no persistent state) |
 | Input validation | Secret names and project names are validated before passing to `bws` |
 | No secrets on disk | `BWS_ACCESS_TOKEN` stays in the environment; secret values are not cached |
-| Pinned CI tool versions | Build script pins shellcheck, markdownlint, kcov, and scc image tags |
+| Pinned CI tool versions | The vendored build library pins every tool image |
