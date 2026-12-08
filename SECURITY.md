@@ -28,7 +28,7 @@ bundles the CLI's runtime dependencies:
 | **Ubuntu 24.04** | Docker base image | Always | OS-level updates; scanned with the final image |
 | **bash** | Ubuntu package | Running the CLI | OS-level updates |
 | **bws** | Official BWS 1.0.0 binary; SHA-256 verified | BWS API operations | Upstream binary vulnerabilities |
-| **AWS CLI** | Pinned `amazon/aws-cli:2.40.4` image runtime | AWS IAM rotation | AWS CLI vulnerabilities |
+| **AWS CLI** | Pinned `amazon/aws-cli:2.43.4` image runtime | AWS IAM rotation | AWS CLI vulnerabilities |
 | **jq**, **curl**, **openssl** | Ubuntu packages | Parsing, provider calls, and TLS | OS/package vulnerabilities |
 
 The published `1121citrus/bwx` image is scanned by the release pipeline.

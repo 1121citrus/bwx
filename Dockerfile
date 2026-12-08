@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
 ARG BASE_IMAGE=ubuntu:24.04
-ARG AWS_CLI_IMAGE=amazon/aws-cli:2.40.4
+ARG AWS_CLI_IMAGE=amazon/aws-cli:2.43.4
 ARG BWS_VERSION=1.0.0
 ARG VERSION=dev
 ARG GIT_COMMIT=unknown

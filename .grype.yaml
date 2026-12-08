@@ -1,0 +1,20 @@
+# Grype ignore rules — unfixed findings with documented mitigations.
+# All entries are documented in SECURITY.md.
+#
+# python (embedded in amazon/aws-cli:2.43.4, binary type), CVE-2026-119170,
+# High: CPython's hashlib FIPS enforcement regression, affecting only
+# Python 3.14.10 running OpenSSL in FIPS mode (CVSS 4.0: 8.2). The fix is
+# 3.14.11, not yet released as of 2026-12-07 (python.org's 3.14 download
+# page still lists 3.14.10 as current; the CPython fix lands as PR 160984,
+# unmerged into a tagged release). No newer amazon/aws-cli tag exists to
+# pin to either — 2.43.4 is Docker Hub's latest as of the same date.
+# bwx never enables OpenSSL FIPS mode, so the vulnerable code path is not
+# reachable through this image's actual usage. Re-run the scan after each
+# amazon/aws-cli release and drop this entry once a build ships Python
+# 3.14.11 or later.
+
+ignore:
+  - vulnerability: CVE-2026-119170
+    package:
+      name: python
+      type: binary
