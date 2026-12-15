@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- `test/bin/bwx-docker-image.bats`: the version test no longer compares
+  the version of whatever image the host holds as `1121citrus/bwx:latest`
+  with `version.txt`. That result changed while the code did not: a
+  version bump failed it on every host that still held the previous
+  image. Three checks replace it, each a function of the commit:
+  `bin/bwx --version` prints `version.txt`; the Dockerfile copies
+  `version.txt` to the directory `bin/bwx` reads it from; and the image,
+  when present, reports a well-formed version.
+- `.github/workflows/ci.yml` runs `test/bin/bwx-check-expiry.bats`, which
+  release 1.4.2 added but CI did not list.
+
 ## 1.4.2
 
 ### Fixed

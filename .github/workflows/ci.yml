@@ -24,6 +24,7 @@ jobs:
       test-bats-files: |
         test/bin/bwx-branding.bats
         test/bin/bwx-cache.bats
+        test/bin/bwx-check-expiry.bats
         test/bin/bwx-config.bats
         test/bin/bwx-deep-review-regressions.bats
         test/bin/bwx-docker-image.bats
