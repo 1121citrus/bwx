@@ -67,3 +67,11 @@ setup() {
         'command -v docker'
     [[ "${status}" -ne 0 ]]
 }
+
+@test "dockerfile: the AWS CLI is optional through INCLUDE_AWS_CLI" {
+    grep -q '^ARG INCLUDE_AWS_CLI=' "${BATS_TEST_DIRNAME}/../../Dockerfile"
+    grep -q 'FROM aws-${INCLUDE_AWS_CLI} AS awscli' \
+        "${BATS_TEST_DIRNAME}/../../Dockerfile"
+    grep -q 'if \[ -e /usr/local/aws-cli/v2/current/bin/aws \]' \
+        "${BATS_TEST_DIRNAME}/../../Dockerfile"
+}

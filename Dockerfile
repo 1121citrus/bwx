@@ -3,6 +3,9 @@
 ARG BASE_IMAGE=ubuntu:24.04
 ARG AWS_CLI_IMAGE=amazon/aws-cli:2.43.4
 ARG BWS_VERSION=1.0.0
+# true bundles the AWS CLI (needed only by the aws-iam rotation
+# provider); false builds the slim image that citrus uses.
+ARG INCLUDE_AWS_CLI=true
 ARG VERSION=dev
 ARG GIT_COMMIT=unknown
 ARG BUILD_DATE=unknown
@@ -46,7 +49,16 @@ RUN apt-get update \
  && rm "/tmp/${bws_archive}"
 
 # hadolint ignore=DL3006
-FROM ${AWS_CLI_IMAGE} AS awscli
+FROM ${AWS_CLI_IMAGE} AS aws-true
+
+# A stand-in with an empty CLI directory, so the COPY below works for
+# both values of INCLUDE_AWS_CLI.
+# hadolint ignore=DL3006
+FROM ${BASE_IMAGE} AS aws-false
+RUN mkdir -p /usr/local/aws-cli
+
+# hadolint ignore=DL3006
+FROM aws-${INCLUDE_AWS_CLI} AS awscli
 
 # hadolint ignore=DL3006
 FROM ${BASE_IMAGE}
@@ -89,7 +101,9 @@ RUN apt-get update \
 
 COPY --from=bws /usr/local/bin/bws /usr/local/bin/bws
 COPY --from=awscli /usr/local/aws-cli /usr/local/aws-cli
-RUN ln -s /usr/local/aws-cli/v2/current/bin/aws /usr/local/bin/aws
+RUN if [ -e /usr/local/aws-cli/v2/current/bin/aws ]; then \
+      ln -s /usr/local/aws-cli/v2/current/bin/aws /usr/local/bin/aws; \
+    fi
 COPY --chown=10001:10001 bin/ /opt/bwx/bin/
 COPY --chown=10001:10001 include/ /opt/bwx/include/
 COPY --chown=10001:10001 lib/ /opt/bwx/lib/
