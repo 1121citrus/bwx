@@ -20,6 +20,55 @@ mount_external_file() {
     docker_args+=(--volume "${path}:${path}:ro")
 }
 
+# Print the OUTPUT_DIR operand of "bwx import", if the command is one.
+# Skips the import options, including those that take a value.
+# Args:
+#   $@ — the bwx arguments
+# Returns:
+#   0; writes the second operand to stdout, or nothing
+import_output_dir() {
+    [[ "${1:-}" == import ]] || return 0
+    shift
+    local count=0
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            -l|--log-level|-m|--mode|--force-mode)
+                shift 2 || break
+                continue
+                ;;
+            -*)
+                shift
+                continue
+                ;;
+        esac
+        count=$((count + 1))
+        if [[ "${count}" -eq 2 ]]; then
+            printf '%s\n' "$1"
+            return 0
+        fi
+        shift
+    done
+}
+
+# Bind the directory that "bwx import" writes to, read-write, when it is
+# outside the working directory. The path is mounted as given so that the
+# container sees the same name the caller used.
+# Args:
+#   $1 — output directory, absolute or relative to the working directory
+# Returns:
+#   0; creates the directory and appends a bind mount when needed
+mount_output_dir() {
+    local path="$1"
+    [[ -n "${path}" ]] || return 0
+    [[ "${path}" == /* ]] || path="${workdir}/${path}"
+    case "${path}" in
+        "${workdir}"|"${workdir}/"*) return 0 ;;
+    esac
+    mkdir -p "${path}"
+    output_dir="${path}"
+    docker_args+=(--volume "${path}:${path}")
+}
+
 # Resolve the selected directory, creating it for config and cache use.
 # Args:
 #   $1 — directory path, absolute or relative to the working directory
@@ -131,8 +180,12 @@ mount_external_file "${AWS_SHARED_CREDENTIALS_FILE:-}"
 mount_external_file "${AWS_WEB_IDENTITY_TOKEN_FILE:-}"
 mount_external_file "${AWS_CA_BUNDLE:-}"
 
+output_dir=""
+mount_output_dir "$(import_output_dir "$@")"
+
 if [[ -n "${BWX_SECRETS_DIR:-}" \
         && "${BWX_SECRETS_DIR}" == /* \
+        && "${BWX_SECRETS_DIR}" != "${output_dir}" \
         && -d "${BWX_SECRETS_DIR}" ]]; then
     case "${BWX_SECRETS_DIR}" in
         "${workdir}/"*|"${home}/.aws/"*) ;;

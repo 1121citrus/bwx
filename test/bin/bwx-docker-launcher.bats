@@ -82,3 +82,42 @@ teardown() {
     [[ "$(<"${DOCKER_STUB_LOG}")" != *"/var/run/docker.sock"* ]]
     [[ "$(<"${DOCKER_STUB_LOG}")" != *"--privileged"* ]]
 }
+
+@test "launcher mounts an import output directory outside the workdir" {
+    local out="${TEST_TMPDIR}/out/secrets"
+    run "${WRAPPER}" import 2026.12.14.04 "${out}" project
+    [[ "${status}" -eq 0 ]]
+    [[ -d "${out}" ]]
+    grep -Fxq -- "${out}:${out}" "${DOCKER_STUB_LOG}"
+}
+
+@test "launcher skips import options when finding the output directory" {
+    local out="${TEST_TMPDIR}/skip-options"
+    run "${WRAPPER}" import --mode 0640 --force-mode 0600 \
+        --log-level debug -- 2026.12.14.04 "${out}"
+    [[ "${status}" -eq 0 ]]
+    grep -Fxq -- "${out}:${out}" "${DOCKER_STUB_LOG}"
+}
+
+@test "launcher does not add a mount for an import inside the workdir" {
+    run "${WRAPPER}" import 2026.12.14.04 inside-workdir
+    [[ "${status}" -eq 0 ]]
+    [[ ! -e inside-workdir ]]
+    ! grep -Eq -- ':.*inside-workdir' "${DOCKER_STUB_LOG}"
+}
+
+@test "launcher mounts nothing extra for commands other than import" {
+    run "${WRAPPER}" tag secrets "${TEST_TMPDIR}/not-a-dir"
+    [[ "${status}" -eq 0 ]]
+    [[ ! -e "${TEST_TMPDIR}/not-a-dir" ]]
+}
+
+@test "launcher mounts the secrets directory once when it is the output" {
+    local out="${TEST_TMPDIR}/both"
+    mkdir -p "${out}"
+    run env BWX_SECRETS_DIR="${out}" \
+        "${WRAPPER}" import 2026.12.14.04 "${out}"
+    [[ "${status}" -eq 0 ]]
+    [[ "$(grep -Fxc -- "${out}:${out}" "${DOCKER_STUB_LOG}")" -eq 1 ]]
+    ! grep -Fxq -- "${out}:${out}:ro" "${DOCKER_STUB_LOG}"
+}
