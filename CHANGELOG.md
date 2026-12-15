@@ -1,6 +1,19 @@
 # Changelog
 
-## Unreleased
+## 1.5.0
+
+### Added
+
+- The Docker launcher (`install/bwx`) mounts the output directory of
+  `bwx import TAG OUTPUT_DIR` read-write when it is outside the working
+  directory. Before this, the files were written inside the container
+  and lost. It skips the import options that take a value, creates the
+  directory, and mounts the secrets directory once when both are the
+  same path.
+- The `INCLUDE_AWS_CLI` build argument (default `true`). Build with
+  `--build-arg INCLUDE_AWS_CLI=false` for a slim image: 229 MB
+  instead of 602 MB uncompressed. Only the `aws-iam` rotation provider
+  needs the AWS CLI.
 
 ### Fixed
 
