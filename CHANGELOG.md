@@ -1,16 +1,29 @@
 # Changelog
 
-## Unreleased
+## 1.4.2
+
+### Fixed
+
+- `bwx check expiry` now fails when it cannot read the secrets. It read
+  them through a process substitution, which hid the fetcher's exit
+  status, so a missing access token or a network failure printed "No
+  secrets with expires: metadata found" and exited 0. A release gate
+  that ran it passed without checking any secret. It now fetches the
+  notes first and exits non-zero, with "Unable to read the secrets;
+  cannot check their expiry", when the fetch fails.
 
 ### Changed
 
 - `build`: replaced the generated build script with the vendored citrus
-  build library 1.6.1 (`lib/citrus-build/`, copied from
+  build library 1.6.3 (`lib/citrus-build/`, copied from
   shared-github-workflows) and its settings file, `build.conf`. The
   build runs in a pinned toolchain container, so the host needs only
   Docker and Bash 3.2 or later; Docker Scout runs on the host. An open
   Dependabot pull request now fails the build, as it fails CI's scan
-  gate. `build --push`, `--platform`, `--no-sbom`, and
+  gate, except that off `main` a pull request whose added lines are
+  already in the working tree passes, so a fix can be proved on
+  `dev` before it is released. `build --push`, `--platform`,
+  `--no-sbom`, and
   `--no-provenance` are gone: `./build` never publishes.
 - `CONTRIBUTING.md`: the Building section describes every stage.
 - Three tests that searched the old build script's text now check the
