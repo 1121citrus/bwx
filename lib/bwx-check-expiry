@@ -85,6 +85,22 @@ EOF
     local total_expiring=0
     local key note expires_date expires_epoch days_remaining
 
+    # Fetch every note before reading any. Reading from a process
+    # substitution would hide the fetcher's exit status, so a failed fetch
+    # (no access token, no network) looked like "no secrets with expires:
+    # metadata" and the gate passed. mktemp creates the file mode 0600.
+    local notes_file
+    notes_file="$(mktemp)" || {
+        error "${EXIT_ERROR}" "Unable to create a temporary file" \
+            || return $?
+    }
+    if ! ${notes_cmd} "${project}" > "${notes_file}"; then
+        rm -f "${notes_file}"
+        error "${EXIT_ERROR}" \
+            "Unable to read the secrets; cannot check their expiry" \
+            || return $?
+    fi
+
     while IFS= read -r -d '' key && IFS= read -r -d '' note; do
         expires_date="$(bwx-note-get-field expires "${note}")"
 
@@ -107,7 +123,8 @@ EOF
         else
             info "${key}: expires ${expires_date} (${days_remaining} days)"
         fi
-    done < <(${notes_cmd} "${project}")
+    done < "${notes_file}"
+    rm -f "${notes_file}"
 
     if [[ "${total_checked}" -eq 0 ]]; then
         info "No secrets with expires: metadata found"
