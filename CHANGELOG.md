@@ -15,7 +15,7 @@
 ### Changed
 
 - `build`: replaced the generated build script with the vendored citrus
-  build library 1.6.3 (`lib/citrus-build/`, copied from
+  build library 1.6.4 (`lib/citrus-build/`, copied from
   shared-github-workflows) and its settings file, `build.conf`. The
   build runs in a pinned toolchain container, so the host needs only
   Docker and Bash 3.2 or later; Docker Scout runs on the host. An open
