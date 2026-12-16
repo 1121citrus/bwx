@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- CI and `./build` now run `test/bin/bwx-docker-network.bats`, which neither
+  listed. `build.conf` also omitted `test/bin/bwx-check-expiry.bats`, added in
+  1.4.2. A new test, `test/bin/bwx-test-lists.bats`, fails when any test
+  file is missing from `.github/workflows/ci.yml` or from either list in
+  `build.conf`. `test/run-all` finds every file, so a missing entry had
+  passed locally while CI skipped the file.
+
 ## 1.5.0
 
 ### Added
