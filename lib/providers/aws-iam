@@ -30,7 +30,9 @@ bwx-provider-aws-iam() {
     if ! command -v aws >/dev/null 2>&1 \
             && ! command -v docker >/dev/null 2>&1; then
         error "${EXIT_ERROR}" \
-            "Neither aws CLI nor docker found (one is required)"
+            "Neither aws CLI nor docker found (one is required);" \
+            "the default Docker image omits the AWS CLI, so build it" \
+            "with --build-arg INCLUDE_AWS_CLI=true or run bwx natively"
         return 1
     fi
 

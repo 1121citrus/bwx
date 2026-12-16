@@ -49,8 +49,10 @@ the operational layer on top:
 - **Caching** — TTL-based local cache for API responses; one API
   call per session, not per command
 - **Portable Docker distribution** — the Docker Hub image includes
-  Bash, `bws`, `jq`, `curl`, `openssl`, and AWS CLI; no host Bash
-  upgrade or separate tool installation is required
+  Bash, `bws`, `jq`, `curl`, and `openssl`; no host Bash upgrade or
+  separate tool installation is required. The image leaves out the AWS
+  CLI, which only the `aws-iam` rotation provider needs; see
+  [Rotating AWS keys](#rotating-aws-keys)
 
 ## Intended workflow
 
@@ -267,6 +269,19 @@ docker run --rm -it \
   --workdir "${PWD}" \
   --env BWS_ACCESS_TOKEN \
   1121citrus/bwx:latest secret list
+```
+
+### Rotating AWS keys
+
+The published image is slim: it leaves out the AWS CLI, about 400 MB, which
+only the `aws-iam` rotation provider uses. To rotate AWS keys, run `bwx`
+from a source checkout (see below), where the provider uses a host `aws`
+or the `amazon/aws-cli` image through Docker. Or build an image that has the
+CLI and point the wrapper at it:
+
+```bash
+docker build --build-arg INCLUDE_AWS_CLI=true -t bwx:aws .
+BWX_DOCKER_IMAGE=bwx:aws bwx rotate <secret>
 ```
 
 ### Clone for development

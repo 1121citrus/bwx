@@ -3,9 +3,9 @@
 ARG BASE_IMAGE=ubuntu:24.04
 ARG AWS_CLI_IMAGE=amazon/aws-cli:2.43.4
 ARG BWS_VERSION=1.0.0
-# true bundles the AWS CLI (needed only by the aws-iam rotation
-# provider); false builds the slim image that citrus uses.
-ARG INCLUDE_AWS_CLI=true
+# false (the default) builds the slim image. true bundles the AWS CLI,
+# which only the aws-iam rotation provider needs, and adds about 400 MB.
+ARG INCLUDE_AWS_CLI=false
 ARG VERSION=dev
 ARG GIT_COMMIT=unknown
 ARG BUILD_DATE=unknown

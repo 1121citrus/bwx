@@ -227,7 +227,10 @@ MQTT broker authentication.
 Rotates an AWS IAM access key. Creates a new key, returns the secret
 key, and deactivates the old key.
 
-**Prerequisites:** `aws` CLI or Docker (image: `amazon/aws-cli`)
+**Prerequisites:** `aws` CLI or Docker (image: `amazon/aws-cli`). The
+published `bwx` image does not include the AWS CLI and has no Docker, so
+run `bwx` from a source checkout, or build the image with
+`--build-arg INCLUDE_AWS_CLI=true` (see the README).
 
 **Note fields:**
 

@@ -12,7 +12,7 @@ setup() {
 
 @test "image: includes all runtime dependencies" {
     run docker run --rm --entrypoint bash "${IMAGE}" -ec '
-        for tool in bash bws jq curl openssl aws; do
+        for tool in bash bws jq curl openssl; do
             command -v "${tool}" >/dev/null
         done
     '
@@ -73,5 +73,10 @@ setup() {
     grep -q 'FROM aws-${INCLUDE_AWS_CLI} AS awscli' \
         "${BATS_TEST_DIRNAME}/../../Dockerfile"
     grep -q 'if \[ -e /usr/local/aws-cli/v2/current/bin/aws \]' \
+        "${BATS_TEST_DIRNAME}/../../Dockerfile"
+}
+
+@test "dockerfile: the AWS CLI is left out unless INCLUDE_AWS_CLI=true" {
+    grep -qx 'ARG INCLUDE_AWS_CLI=false' \
         "${BATS_TEST_DIRNAME}/../../Dockerfile"
 }

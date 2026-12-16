@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Changed
+
+- The Docker image no longer includes the AWS CLI. `INCLUDE_AWS_CLI`
+  now defaults to `false`, which cuts the image from 602 MB to about 185 MB
+  uncompressed (`docker image ls`). Only the `aws-iam` rotation provider used the CLI. To
+  rotate AWS keys, run `bwx` from a source checkout, or build the image
+  with `--build-arg INCLUDE_AWS_CLI=true`. The provider's error now says
+  so when neither `aws` nor Docker is available.
+
 ### Fixed
 
 - CI and `./build` now run `test/bin/bwx-docker-network.bats`, which neither
@@ -23,7 +32,7 @@
   same path.
 - The `INCLUDE_AWS_CLI` build argument (default `true`). Build with
   `--build-arg INCLUDE_AWS_CLI=false` for a slim image: 229 MB
-  instead of 602 MB uncompressed. Only the `aws-iam` rotation provider
+  instead of 602 MB uncompressed (`docker image ls`). Only the `aws-iam` rotation provider
   needs the AWS CLI.
 
 ### Fixed
