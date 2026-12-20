@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.6.2
+
+### Fixed
+
+- A large secret list is no longer exported into the environment. Past
+  128 KiB one environment string makes every later `exec` fail with
+  "Argument list too long", so the cache writes failed and `bwx import`
+  reported success while exporting nothing for a project of 53 secrets.
+  The value stays in the shell variable and the file cache. Set
+  `BWX_ENV_EXPORT_MAX_BYTES` to change the 65536-byte limit.
+
 ## 1.6.1
 
 ### Fixed
