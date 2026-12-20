@@ -46,6 +46,7 @@ jobs:
         test/bin/bwx-providers-extended.bats
         test/bin/bwx-providers.bats
         test/bin/bwx-remediation-regressions.bats
+        test/bin/bwx-secret-list-export.bats
         test/bin/bwx-secret-queries.bats
         test/bin/bwx-secret.bats
         test/bin/bwx-security.bats
