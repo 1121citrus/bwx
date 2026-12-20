@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.6.1
+
+### Fixed
+
+- The Docker launcher now mounts the target of an import directory that is
+  a symbolic link leaving the working directory. `bwx import ... .secrets`
+  failed with `mkdir: cannot create directory '.secrets': File exists`
+  when `.secrets` linked to a directory outside the checkout, because the
+  link dangled inside the container. A link to a missing directory now
+  stops with a clear message.
+
 ## 1.6.0
 
 ### Changed
