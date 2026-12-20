@@ -53,16 +53,37 @@ import_output_dir() {
 # Bind the directory that "bwx import" writes to, read-write, when it is
 # outside the working directory. The path is mounted as given so that the
 # container sees the same name the caller used.
+#
+# A symbolic link inside the working directory can point outside it (citrus
+# deploy-tag links .secrets to a per-tag directory under /rpool). The
+# container sees only the working directory, so the link would dangle and
+# the import could not create its files. The link's target is mounted at
+# its own absolute path, which makes the link resolve inside the container.
 # Args:
 #   $1 — output directory, absolute or relative to the working directory
 # Returns:
-#   0; creates the directory and appends a bind mount when needed
+#   0; creates the directory and appends a bind mount when needed;
+#   1 when the path is a link whose target does not exist
 mount_output_dir() {
-    local path="$1"
+    local path="$1" real
     [[ -n "${path}" ]] || return 0
     [[ "${path}" == /* ]] || path="${workdir}/${path}"
     case "${path}" in
-        "${workdir}"|"${workdir}/"*) return 0 ;;
+        "${workdir}"|"${workdir}/"*)
+            [[ -L "${path}" ]] || return 0
+            if [[ ! -d "${path}" ]]; then
+                printf 'bwx: import directory is a link to a missing directory: %s\n' \
+                    "${path}" >&2
+                return 1
+            fi
+            real="$(cd "${path}" && pwd -P)"
+            case "${real}" in
+                "${workdir}"|"${workdir}/"*) return 0 ;;
+            esac
+            output_dir="${real}"
+            docker_args+=(--volume "${real}:${real}")
+            return 0
+            ;;
     esac
     mkdir -p "${path}"
     output_dir="${path}"
@@ -181,7 +202,7 @@ mount_external_file "${AWS_WEB_IDENTITY_TOKEN_FILE:-}"
 mount_external_file "${AWS_CA_BUNDLE:-}"
 
 output_dir=""
-mount_output_dir "$(import_output_dir "$@")"
+mount_output_dir "$(import_output_dir "$@")" || exit 1
 
 if [[ -n "${BWX_SECRETS_DIR:-}" \
         && "${BWX_SECRETS_DIR}" == /* \

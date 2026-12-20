@@ -121,3 +121,47 @@ teardown() {
     [[ "$(grep -Fxc -- "${out}:${out}" "${DOCKER_STUB_LOG}")" -eq 1 ]]
     ! grep -Fxq -- "${out}:${out}:ro" "${DOCKER_STUB_LOG}"
 }
+
+@test "launcher mounts the target of an import link that leaves the workdir" {
+    local work="${TEST_TMPDIR}/work" target="${TEST_TMPDIR}/store/tag"
+    mkdir -p "${work}" "${target}"
+    ln -s "${target}" "${work}/.secrets"
+    target="$(cd "${target}" && pwd -P)"
+    cd "${work}"
+    run "${WRAPPER}" import 2026.12.14.04 .secrets project
+    [[ "${status}" -eq 0 ]]
+    grep -Fxq -- "${target}:${target}" "${DOCKER_STUB_LOG}"
+}
+
+@test "launcher adds no mount for an import link that stays in the workdir" {
+    local work="${TEST_TMPDIR}/work2"
+    mkdir -p "${work}/real"
+    ln -s real "${work}/.secrets"
+    cd "${work}"
+    run "${WRAPPER}" import 2026.12.14.04 .secrets project
+    [[ "${status}" -eq 0 ]]
+    ! grep -Eq -- 'real:' "${DOCKER_STUB_LOG}"
+}
+
+@test "launcher mounts a linked import target once when it is the secrets dir" {
+    local work="${TEST_TMPDIR}/work3" target="${TEST_TMPDIR}/store3/tag"
+    mkdir -p "${work}" "${target}"
+    ln -s "${target}" "${work}/.secrets"
+    target="$(cd "${target}" && pwd -P)"
+    cd "${work}"
+    run env BWX_SECRETS_DIR="${target}" \
+        "${WRAPPER}" import 2026.12.14.04 .secrets project
+    [[ "${status}" -eq 0 ]]
+    [[ "$(grep -Fxc -- "${target}:${target}" "${DOCKER_STUB_LOG}")" -eq 1 ]]
+    ! grep -Fxq -- "${target}:${target}:ro" "${DOCKER_STUB_LOG}"
+}
+
+@test "launcher fails clearly when the import link has no target" {
+    local work="${TEST_TMPDIR}/work4"
+    mkdir -p "${work}"
+    ln -s "${TEST_TMPDIR}/missing" "${work}/.secrets"
+    cd "${work}"
+    run "${WRAPPER}" import 2026.12.14.04 .secrets project
+    [[ "${status}" -eq 1 ]]
+    [[ "${output}" == *"link to a missing directory"* ]]
+}
